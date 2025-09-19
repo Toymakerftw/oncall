@@ -1,0 +1,60 @@
+#!/bin/bash
+
+# Configuration
+CACHE_FILE="$HOME/.cache/oncall/oncall.ics"
+CACHE_EXPIRY_MINUTES=720
+
+# Use environment variable for ICS_URL
+if [ -z "$ICS_URL" ]; then
+    echo "Error: ICS_URL environment variable is not set."
+    exit 1
+fi
+
+# Create cache directory if it doesn't exist
+mkdir -p "$(dirname "$CACHE_FILE")"
+
+# Download fresh iCal if cache is expired or missing
+if [ ! -f "$CACHE_FILE" ] || [ $(find "$CACHE_FILE" -mmin +$CACHE_EXPIRY_MINUTES 2>/dev/null) ]; then
+    curl -s "$ICS_URL" -o "$CACHE_FILE" || { echo "Failed to fetch iCal feed"; exit 1; }
+fi
+
+# Current UTC time in iCal format
+now=$(date -u +%Y%m%dT%H%M%S)
+
+# Extract first ongoing _Available event
+result=$(awk -v now="$now" '
+  BEGIN { RS="END:VEVENT" }
+  /BEGIN:VEVENT/ {
+    dtstart=""; dtend=""; summary="";
+    for (i=1; i<=NF; i++) {
+      if ($i ~ /^DTSTART/) { split($i,a,":"); dtstart=a[2] }
+      if ($i ~ /^DTEND/)   { split($i,a,":"); dtend=a[2] }
+      if ($i ~ /^SUMMARY/) { sub(/^SUMMARY:/,"",$i); summary=$i }
+    }
+    if (summary ~ /_Available/ && dtstart <= now && dtend >= now) {
+      print dtend, summary; exit
+    }
+  }' "$CACHE_FILE")
+
+# If no event found
+if [ -z "$result" ]; then
+    echo "No active on-call shift 🎉"
+    exit 0
+fi
+
+read dtend summary <<< "$result"
+
+# Convert DTEND (UTC) → epoch
+end_epoch=$(date -u -d "${dtend:0:8} ${dtend:9:2}:${dtend:11:2}:${dtend:13:2}" +%s)
+now_epoch=$(date -u +%s)
+
+# Remaining time
+remaining=$(( (end_epoch - now_epoch) / 60 ))
+hours=$((remaining / 60))
+mins=$((remaining % 60))
+
+# Output
+echo -e "🚨 ON-CALL ALERT 🚨"
+echo -e "Shift: $summary"
+echo -e "Ends in: ${hours}h ${mins}m$"
+echo "---"
